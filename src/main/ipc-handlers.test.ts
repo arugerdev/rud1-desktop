@@ -178,6 +178,7 @@ describe("isOriginAllowed — accepted origins (packaged build)", () => {
     // accept both up front so this isn't fragile to a Vercel domain
     // re-config.
     expect(isOriginAllowed("https://www.rud1.es/", PACKAGED)).toBe(true);
+    expect(isOriginAllowed("https://app.rud1.es/dashboard", PACKAGED)).toBe(true);
     expect(
       isOriginAllowed("https://www.rud1.es/dashboard/devices/abc/connect", PACKAGED),
     ).toBe(true);

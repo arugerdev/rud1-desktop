@@ -32,8 +32,8 @@ function isCloudNotification(value: unknown): value is CloudNotification {
 }
 
 export interface NotificationStreamManagerDeps {
-  /** Origin sin trailing slash. */
-  baseUrl: string;
+  /** Origen donde está abierto ahora el panel, sin barra final. */
+  baseUrl: () => string;
   /** Disparado al click; recibe URL absoluta para navegar. */
   onNotificationClick: (url: string) => void;
 }
@@ -69,6 +69,13 @@ export class NotificationStreamManager {
     }
   }
 
+  /** El panel ha cambiado de dominio: la conexión abierta va con la sesión del otro. */
+  restart(): void {
+    if (!this.running) return;
+    this.stop();
+    this.start();
+  }
+
   private scheduleReconnect(ms: number): void {
     if (!this.running) return;
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
@@ -89,13 +96,16 @@ export class NotificationStreamManager {
 
   private async connect(): Promise<void> {
     if (!this.running) return;
-    this.abortController = new AbortController();
-    const url = `${this.deps.baseUrl}${STREAM_PATH}`;
+    const controller = new AbortController();
+    this.abortController = controller;
+    // Tras un restart() manda la conexión nueva; esta ya no reprograma nada.
+    const isCurrent = () => this.running && this.abortController === controller;
+    const url = `${this.deps.baseUrl()}${STREAM_PATH}`;
 
     let response: Response;
     try {
       response = await net.fetch(url, {
-        signal: this.abortController.signal,
+        signal: controller.signal,
         // `useSessionCookies` is implicit for net.fetch — same posture
         // as the BrowserWindow's HTTP layer. We don't need to forward
         // anything manually. The `cache` field isn't on net.fetch's
@@ -104,12 +114,14 @@ export class NotificationStreamManager {
         headers: { accept: "text/event-stream" },
       });
     } catch (err) {
-      if (this.running) {
+      if (isCurrent()) {
         this.scheduleReconnect(this.bumpReconnectDelay());
       }
       void err;
       return;
     }
+
+    if (!isCurrent()) return;
 
     if (response.status === 401) {
       // User hasn't signed in yet (or session expired). Back off.
@@ -128,7 +140,7 @@ export class NotificationStreamManager {
     const reader = response.body.getReader();
     const parser = new SseParser((event) => this.handleEvent(event));
     try {
-      while (this.running) {
+      while (isCurrent()) {
         const { done, value } = await reader.read();
         if (done) break;
         if (value) parser.push(value);
@@ -143,7 +155,7 @@ export class NotificationStreamManager {
         /* ignore */
       }
     }
-    if (this.running) {
+    if (isCurrent()) {
       // Server closed cleanly (probably the 25 min cap) — retry soon
       // without bumping the backoff.
       this.scheduleReconnect(INITIAL_RECONNECT_MS);
@@ -199,7 +211,7 @@ export class NotificationStreamManager {
     }
 
     const linkAbsolute = parsed.link
-      ? (parsed.link.startsWith("http") ? parsed.link : `${this.deps.baseUrl}${parsed.link}`)
+      ? (parsed.link.startsWith("http") ? parsed.link : `${this.deps.baseUrl()}${parsed.link}`)
       : null;
 
     const action = linkAbsolute
