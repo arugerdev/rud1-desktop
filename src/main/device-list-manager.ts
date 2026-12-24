@@ -28,8 +28,8 @@ export type DeviceListState =
   | { kind: "error"; reason: string; lastDevices: DeviceSummary[] | null };
 
 export interface DeviceListManagerOptions {
-  /** Base URL of the cloud panel — e.g. "https://www.rud1.es". */
-  baseUrl: string;
+  /** Origin where the cloud panel is open now — e.g. "https://www.rud1.es". */
+  baseUrl: () => string;
   /** Notified on every state change so the tray rebuild can run. */
   onStateChange?: (state: DeviceListState) => void;
   /** Fires en transition non-ONLINE → ONLINE; primer poll inicial NO anuncia. */
@@ -97,7 +97,7 @@ export class DeviceListManager {
   private async tick(scheduleNext = true): Promise<void> {
     if (this.stopped) return;
     this.setState({ kind: "loading" });
-    const url = `${this.opts.baseUrl.replace(/\/+$/, "")}/api/user/devices`;
+    const url = `${this.opts.baseUrl()}/api/user/devices`;
     const fetcher =
       this.opts.fetchFn ??
       (async (u: string) => {

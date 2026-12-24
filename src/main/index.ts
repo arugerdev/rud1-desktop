@@ -3,6 +3,7 @@
 // secure-origin switch before ipc-handlers / app-ready consume them.
 import { APP_URL } from "./app-target";
 import { resolveDeepLinkTarget } from "./deeplink";
+import { PanelOrigin } from "./panel-origin";
 import {
   app,
   BrowserWindow,
@@ -148,6 +149,12 @@ const LAUNCH_GATE_TIMEOUT_MS = 6_000;
 const AUTO_UPDATE_CONFIG_FILE = "auto-update-config.json";
 
 let mainWindow: BrowserWindow | null = null;
+
+// Si la plataforma lleva el panel a app.rud1.es, la bandeja y los avisos van detrás.
+const panelOrigin = new PanelOrigin(APP_URL, undefined, () => {
+  void deviceListManager?.refreshNow();
+  notificationStream?.restart();
+});
 let dedupeWindow: BrowserWindow | null = null;
 let notificationStream: NotificationStreamManager | null = null;
 let settingsWindow: BrowserWindow | null = null;
@@ -244,6 +251,11 @@ function createWindow(): BrowserWindow {
   win.webContents.setWindowOpenHandler(({ url }) => {
     shell.openExternal(url);
     return { action: "deny" };
+  });
+
+  win.webContents.on("did-navigate", (_event, url) => { panelOrigin.follow(url); });
+  win.webContents.on("did-navigate-in-page", (_event, url, isMainFrame) => {
+    if (isMainFrame) panelOrigin.follow(url);
   });
 
   win.loadURL(APP_URL);
@@ -416,7 +428,7 @@ function appendMyDevicesSubmenu(
         click: () => {
           if (mainWindow) {
             showOrCreateMainWindow();
-            void mainWindow.webContents.loadURL(`${APP_URL.replace(/\/dashboard.*$/, "")}/dashboard/devices`);
+            void mainWindow.webContents.loadURL(`${panelOrigin.get()}/dashboard/devices`);
           } else {
             showOrCreateMainWindow();
           }
@@ -433,8 +445,7 @@ function appendMyDevicesSubmenu(
 function openDeviceInMainWindow(d: DeviceSummary): void {
   showOrCreateMainWindow();
   if (!mainWindow) return;
-  const origin = APP_URL.replace(/\/dashboard.*$/, "");
-  void mainWindow.webContents.loadURL(`${origin}/dashboard/devices/${d.id}`);
+  void mainWindow.webContents.loadURL(`${panelOrigin.get()}/dashboard/devices/${d.id}`);
 }
 
 // setTitle es macOS-only; Win/Linux usa tooltip + icono.
@@ -1130,10 +1141,7 @@ function startUpdateDownload(): void {
   }
   const url = vc.downloadUrl;
   if (!url) {
-    const ext =
-      vc.releaseNotesUrl ??
-      `https://rud1.es/desktop/download?version=${encodeURIComponent(vc.latest)}`;
-    void shell.openExternal(ext);
+    void shell.openExternal(vc.releaseNotesUrl ?? "https://www.rud1.es/download");
     return;
   }
   // Mismo camino que la bandeja: el diálogo es el que se dispara solo al
@@ -1484,23 +1492,18 @@ app.whenReady().then(async () => {
   // prompt "before opening" per the operator-facing contract.
   createTray();
 
-  try {
-    const origin = new URL(APP_URL).origin;
-    notificationStream = new NotificationStreamManager({
-      baseUrl: origin,
-      onNotificationClick: (url: string) => {
-        if (mainWindow) {
-          if (mainWindow.isMinimized()) mainWindow.restore();
-          mainWindow.show();
-          mainWindow.focus();
-          void mainWindow.webContents.loadURL(url);
-        }
-      },
-    });
-    notificationStream.start();
-  } catch {
-    /* malformed APP_URL */
-  }
+  notificationStream = new NotificationStreamManager({
+    baseUrl: () => panelOrigin.get(),
+    onNotificationClick: (url: string) => {
+      if (mainWindow) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+        mainWindow.show();
+        mainWindow.focus();
+        void mainWindow.webContents.loadURL(url);
+      }
+    },
+  });
+  notificationStream.start();
 
   dedupeFilepath = path.join(app.getPath("userData"), DEDUPE_FILENAME);
   usbSessionFilepath = path.join(app.getPath("userData"), USB_SESSION_FILENAME);
@@ -1600,17 +1603,12 @@ app.whenReady().then(async () => {
     }
   });
 
-  try {
-    const cloudOrigin = new URL(APP_URL).origin;
-    deviceListManager = new DeviceListManager({
-      baseUrl: cloudOrigin,
-      onStateChange: () => { rebuildTrayMenu(); },
-      onDeviceReady: (device) => { notifyDeviceReady(device.name); },
-    });
-    deviceListManager.start();
-  } catch {
-    deviceListManager = null;
-  }
+  deviceListManager = new DeviceListManager({
+    baseUrl: () => panelOrigin.get(),
+    onStateChange: () => { rebuildTrayMenu(); },
+    onDeviceReady: (device) => { notifyDeviceReady(device.name); },
+  });
+  deviceListManager.start();
 
   void resumeAutoSnapshotFromDisk().catch(() => {
     /* ignore — surfaced on next status query */
@@ -1709,7 +1707,7 @@ app.on("quit", () => {
 // Handle deep links: rud1://
 app.setAsDefaultProtocolClient("rud1");
 app.on("open-url", (_event, url) => {
-  mainWindow?.loadURL(resolveDeepLinkTarget(url, APP_URL));
+  mainWindow?.loadURL(resolveDeepLinkTarget(url, `${panelOrigin.get()}/dashboard`));
 });
 
 // Segundo arranque de rud1 (icono del menú inicio, buscador de Windows, deep
@@ -1727,6 +1725,6 @@ app.on("second-instance", (_event, argv) => {
   }
   showOrCreateMainWindow();
   if (deeplink && mainWindow && !mainWindow.isDestroyed()) {
-    void mainWindow.loadURL(resolveDeepLinkTarget(deeplink, APP_URL));
+    void mainWindow.loadURL(resolveDeepLinkTarget(deeplink, `${panelOrigin.get()}/dashboard`));
   }
 });

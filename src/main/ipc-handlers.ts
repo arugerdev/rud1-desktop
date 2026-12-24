@@ -28,6 +28,7 @@ import {
   ensureTapDriverInstalled,
 } from "./openvpn-installer";
 import { deleteOvpnConfig } from "./ovpn-config-store";
+import { trustedOrigins } from "./panel-origin";
 import {
   VpnHealthMonitor,
   parseHandshakeSnapshot,
@@ -234,28 +235,10 @@ export interface VpnHealthAccessor {
 // for IPC. Comma-separated `RUD1_APP_ORIGIN` lets ops pin a single origin
 // per environment (staging, dev, on-prem) without code changes.
 //
-// The default covers the two production hosts Vercel serves the app under:
-// the apex (`https://rud1.es`) and the `www.` host (`https://www.rud1.es`).
-// Whichever one the project's Vercel domain config marks as primary, the
-// other becomes a 308 redirect — and the BrowserWindow follows the redirect,
-// so by the time IPC fires the sender frame is on the canonical host. We
-// accept both up front so the bridge doesn't fight the redirect.
-//
-// Each entry is still exact-matched at the URL.origin level (scheme + host
-// + port). Adding `www.` to the allowlist does NOT loosen the
-// subdomain-smuggling defenses for arbitrary subdomains like
-// `https://evil.rud1.es/` — those still fail.
-const ALLOWED_ORIGINS: readonly string[] = (() => {
-  const raw = process.env.RUD1_APP_ORIGIN;
-  if (raw && raw.trim().length > 0) {
-    const parts = raw
-      .split(",")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-    if (parts.length > 0) return parts;
-  }
-  return ["https://rud1.es", "https://www.rud1.es"];
-})();
+// The default (`PRODUCTION_ORIGINS`) covers www.rud1.es, app.rud1.es and the
+// apex. Each entry is exact-matched at the URL.origin level (scheme + host +
+// port), so arbitrary subdomains like `https://evil.rud1.es/` still fail.
+const ALLOWED_ORIGINS = trustedOrigins();
 
 // Control-character + whitespace + quote rejection list, applied against the
 // RAW sender URL BEFORE any URL parsing. WHATWG URL happily canonicalises
