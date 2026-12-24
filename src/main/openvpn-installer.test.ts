@@ -25,6 +25,7 @@ vi.mock("electron", () => ({
 import {
   createTapAdapterWithFallback,
   installDriverAndRemoveDefaultAdapter,
+  isTapDriverListed,
   newTapAdapters,
   tapAdapterNeedsEnable,
 } from "./openvpn-installer";
@@ -81,8 +82,8 @@ describe("createTapAdapterWithFallback", () => {
   });
 
   it("forces the installer and retries once when a false-positive probe let the create fail (eCatcher case)", async () => {
-    // The bug: eCatcher's "OpenVPN Technologies, Inc."-signed driver
-    // satisfied the store probe, so the bundled installer was skipped — but
+    // The bug: with eCatcher installed the store probe said the driver was
+    // already there, so the bundled installer was skipped — but
     // root\tap0901 isn't actually registered, so the first create fails.
     // The fallback must force the installer in and retry, then succeed.
     const createAdapter = vi
@@ -139,6 +140,32 @@ describe("createTapAdapterWithFallback", () => {
     ).rejects.toThrow("create failed again");
     expect(forceInstallDriver).toHaveBeenCalledTimes(1);
     expect(createAdapter).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("isTapDriverListed", () => {
+  const entry = (provider: string, signer: string) =>
+    [
+      "Nombre publicado:     oem55.inf",
+      "Nombre original:      oemvista.inf",
+      `Nombre del proveedor:      ${provider}`,
+      `Nombre del firmante:        ${signer}`,
+    ].join("\r\n");
+
+  it("recognises the driver whoever signed it", () => {
+    for (const signer of [
+      "OpenVPN Technologies, Inc.",
+      "Microsoft Windows Hardware Compatibility Publisher",
+    ]) {
+      expect(isTapDriverListed(entry("TAP-Windows Provider V9", signer))).toBe(true);
+    }
+  });
+
+  it("does not take another TAP driver with the same signer for ours", () => {
+    expect(
+      isTapDriverListed(entry("TAP-Win32 Provider V9", "OpenVPN Technologies, Inc.")),
+    ).toBe(false);
+    expect(isTapDriverListed("")).toBe(false);
   });
 });
 

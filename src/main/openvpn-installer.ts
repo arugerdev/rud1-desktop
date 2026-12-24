@@ -112,11 +112,18 @@ async function probeTapDriverWindows(): Promise<{
 }
 
 /**
+ * Whether a `pnputil /enum-drivers` listing includes the TAP-Windows V9
+ * driver. Matches the provider name, which comes from the .inf and is not
+ * translated. Not the signer: it changes between driver versions (OpenVPN
+ * Technologies, Microsoft), and eCatcher's own driver shares the old one.
+ */
+export function isTapDriverListed(pnputilOutput: string): boolean {
+  return /TAP-Windows Provider V9/i.test(pnputilOutput);
+}
+
+/**
  * Look up the TAP-Windows V9 driver in the Windows third-party driver
- * store via `pnputil /enum-drivers`. Match by published name suffix
- * (`tap0901.inf`) AND by signer subject ("OpenVPN Technologies, Inc."
- * or "OpenVPN Inc.") so a locale-translated pnputil header (Spanish:
- * "Nombre del proveedor") doesn't false-negative.
+ * store via `pnputil /enum-drivers` — see {@link isTapDriverListed}.
  *
  * Returns `installed: true` when the driver is registered in the store
  * even if no adapter instance exists right now — that's the failure
@@ -132,10 +139,7 @@ async function probeTapDriverInDriverStore(): Promise<{
       ["/enum-drivers"],
       { timeout: 15_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
     );
-    const installed =
-      /tap0901\.inf/i.test(stdout) ||
-      /OpenVPN\s+Technologies,?\s*Inc/i.test(stdout);
-    return { installed, error: null };
+    return { installed: isTapDriverListed(stdout), error: null };
   } catch (err) {
     return {
       installed: false,
@@ -349,11 +353,9 @@ export interface TapCreateFallbackOps {
 
 /**
  * Create the rud1-tap adapter, recovering from a false-positive driver
- * probe. A coexisting OpenVPN client — notably Ewon eCatcher — signs its
- * own TAP driver as "OpenVPN Technologies, Inc.", which satisfies
- * probeTapDriverInDriverStore() even though the root\tap0901 ComponentId
- * `tapctl create` needs isn't registered (eCatcher may ship tap0801 / a
- * Talk2m NDIS5 INF). When that makes us skip our installer and the create
+ * probe: the driver is listed but the root\tap0901 ComponentId `tapctl
+ * create` needs isn't registered (seen next to Ewon eCatcher, which ships
+ * its own TAP driver). When that makes us skip our installer and the create
  * then fails, force the bundled installer in and retry the create once.
  */
 export async function createTapAdapterWithFallback(
@@ -454,8 +456,8 @@ export async function ensureTapDriverInstalled(): Promise<void> {
   //
   // OpenVPN 2.6.x dropped the bundled TAP driver from its MSI's
   // administrative install, so the .inf/.cat/.sys live exclusively inside
-  // the standalone tap-windows-9.21.2.exe NSIS installer (signed by
-  // OpenVPN Technologies, Inc.). When we DO need it, we run it silently
+  // the standalone tap-windows NSIS installer (version pinned in
+  // scripts/fetch-openvpn-win.ps1). When we DO need it, we run it silently
   // with `/S` and elevation.
   //
   // runBundledInstaller runs that installer, forgiving its spurious non-zero
@@ -502,8 +504,7 @@ export async function ensureTapDriverInstalled(): Promise<void> {
   }
 
   // Step 2: create rud1-tap. When the driver-store probe was a false
-  // positive (eCatcher's "OpenVPN Technologies, Inc." signature satisfied
-  // it but root\tap0901 isn't really registered), the create fails — force
+  // positive (root\tap0901 isn't really registered), the create fails — force
   // our bundled installer in and retry once. allowInstallerFallback is
   // true only when we SKIPPED the installer above, so we never loop.
   await createTapAdapterWithFallback({
