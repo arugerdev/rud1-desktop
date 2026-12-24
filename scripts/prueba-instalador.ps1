@@ -46,7 +46,7 @@ function Invoke-Setup([string]$file, [string]$label) {
 
 Write-Host '== Clean machine'
 Write-Host "  $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
-Check 'no TAP adapters at the start' ((Get-Tap).Count -eq 0)
+Check 'no TAP adapters at the start' (@(Get-Tap).Count -eq 0)
 Check 'no TAP driver at the start' (-not (Test-Driver))
 
 $published = Join-Path $env:RUNNER_TEMP 'publicada.exe'
@@ -70,7 +70,7 @@ if (-not $tap) {
 Check 'driver in the store' (Test-Driver)
 Check 'adapter shown as rud1' ($tap.InterfaceDescription -like 'rud1*')
 Check 'adapter enabled' ($tap.Status -in 'Up', 'Disconnected')
-Check "no leftover adapter from the driver installer" ((Get-Tap).Count -eq 1)
+Check "no leftover adapter from the driver installer" (@(Get-Tap).Count -eq 1)
 
 Write-Host "`n== openvpn opens the adapter"
 $log = Join-Path $env:RUNNER_TEMP 'ovpn.log'
@@ -78,13 +78,13 @@ $key = Join-Path $env:RUNNER_TEMP 'static.key'
 & (Join-Path $ovpn 'openvpn.exe') --genkey secret $key
 $o = Start-Process -FilePath (Join-Path $ovpn 'openvpn.exe') -PassThru -WindowStyle Hidden -ArgumentList @(
     '--dev', 'tap', '--dev-node', 'rud1-tap', '--proto', 'udp', '--remote', '127.0.0.1', '--port', '11999',
-    '--ifconfig', '10.250.0.1', '255.255.255.0', '--secret', "`"$key`"", '--allow-deprecated-insecure-static-crypto',
+    '--ifconfig', '10.250.0.1', '255.255.255.0', '--secret', "`"$key`"",
     '--cipher', 'AES-256-CBC', '--verb', '4', '--log', "`"$log`"")
 Start-Sleep -Seconds 12
 if (-not $o.HasExited) { Stop-Process -Id $o.Id -Force }
-$text = Get-Content $log -Raw
+$text = Get-Content $log -Raw -ErrorAction SilentlyContinue
 Check 'openvpn opened rud1-tap' ($text -match 'device \[rud1-tap\] opened')
-if ($text -notmatch 'device \[rud1-tap\] opened') { Get-Content $log -Tail 25 | Out-Host }
+if ($text -notmatch 'device \[rud1-tap\] opened') { Get-Content $log -Tail 25 -ErrorAction SilentlyContinue | Out-Host }
 Start-Sleep -Seconds 2
 
 $guid = $tap.InterfaceGuid
@@ -116,7 +116,7 @@ $tap = Get-Rud1Tap
 Check 'rud1-tap is back' ([bool]$tap)
 Check 'adapter shown as rud1' ($tap -and $tap.InterfaceDescription -like 'rud1*')
 Check "the other VPN's adapter is still there" (@(Get-Tap | Where-Object { $_.InterfaceGuid -eq $other.InterfaceGuid }).Count -eq 1)
-Check 'no extra adapters' ((Get-Tap).Count -eq 2)
+Check 'no extra adapters' (@(Get-Tap).Count -eq 2)
 
 Write-Host ''
 if ($failures.Count) { Write-Host "FALLAN $($failures.Count):"; $failures | ForEach-Object { Write-Host "  - $_" }; exit 1 }
