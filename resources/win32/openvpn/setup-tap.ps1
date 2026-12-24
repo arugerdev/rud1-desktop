@@ -41,9 +41,11 @@ $INSTALLER_TIMEOUT_MS = 120000
 
 function Write-Step($msg) { Write-Host "[rud1-setup] $msg" }
 
+# By provider name: the signer changes between driver versions, and eCatcher's
+# own driver shares the old one. The name comes from the .inf, untranslated.
 function Test-DriverInStore {
     $pnpOutput = & "$env:SystemRoot\System32\pnputil.exe" /enum-drivers 2>&1
-    return (($pnpOutput | Out-String) -match 'tap0901\.inf|OpenVPN\s+Technologies,?\s*Inc')
+    return (($pnpOutput | Out-String) -match 'TAP-Windows Provider V9')
 }
 
 # TAP-Windows V9 adapters other than ours. Throws if they can't be listed.
@@ -120,10 +122,9 @@ if (-not $isAdmin) {
 # ---- Step 1: ensure TAP-Windows V9 driver is in the Windows driver store ----
 
 # Tracks whether we actually ran the bundled installer in this pass. When the
-# store probe is a false positive (a coexisting OpenVPN client - Ewon eCatcher
-# - signs its TAP driver as "OpenVPN Technologies, Inc." but ships tap0801 / a
-# Talk2m INF, so root\tap0901 isn't really registered) we skip the installer
-# here; Step 2 forces it on a create failure only when this stayed $false.
+# store probe is a false positive (the driver is listed but root\tap0901 isn't
+# really registered) we skip the installer here; Step 2 forces it on a create
+# failure only when this stayed $false.
 $installerRan = $false
 
 Write-Step "Probing Windows driver store for TAP-Windows V9..."

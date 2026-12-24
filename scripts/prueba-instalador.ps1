@@ -27,7 +27,7 @@ function Get-Rud1Tap { Get-Tap | Where-Object { $_.Name -eq 'rud1-tap' } }
 function Show-State {
     foreach ($a in Get-Tap) { Write-Host "        [$($a.Name)] desc='$($a.InterfaceDescription)' status=$($a.Status) $($a.InterfaceGuid)" }
 }
-function Test-Driver { ((& "$env:SystemRoot\System32\pnputil.exe" /enum-drivers | Out-String) -match 'OpenVPN') }
+function Test-Driver { ((& "$env:SystemRoot\System32\pnputil.exe" /enum-drivers | Out-String) -match 'TAP-Windows Provider V9') }
 
 function Invoke-Setup([string]$file, [string]$label) {
     Write-Host "`n== $label"

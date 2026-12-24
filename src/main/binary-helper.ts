@@ -204,7 +204,7 @@ export function tapctlPath(): string | null {
 /**
  * Absolute path to the bundled standalone TAP-Windows V9 driver installer
  * (signed NSIS .exe from openvpn.org). OpenVPN 2.6.x MSI no longer ships
- * the driver inside its own bundle, so we fetch tap-windows-9.21.2.exe
+ * the driver inside its own bundle, so we fetch the tap-windows .exe
  * separately and ship it under `resources/win32/openvpn/driver/`. At
  * first-launch the openvpn-installer module runs it silently with UAC
  * elevation to install the .inf/.cat/.sys onto the host before calling

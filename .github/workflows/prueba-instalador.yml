@@ -4,9 +4,15 @@ name: Prueba del instalador de Windows
 
 on:
   workflow_dispatch:
-  push:
-    branches:
-      - "prueba/**"
+  pull_request:
+    paths:
+      - ".github/workflows/prueba-instalador.yml"
+      - "build/**"
+      - "package.json"
+      - "resources/win32/**"
+      - "scripts/*win*.ps1"
+      - "scripts/prueba-instalador.ps1"
+      - "src/main/openvpn-installer.ts"
 
 permissions:
   contents: read
