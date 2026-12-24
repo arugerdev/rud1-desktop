@@ -1,0 +1,40 @@
+# Instala de verdad el instalador de Windows en maquinas limpias y comprueba el
+# adaptador de red de la VPN. No publica nada.
+name: Prueba del instalador de Windows
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - "prueba/**"
+
+permissions:
+  contents: read
+
+jobs:
+  instalar:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+      - run: npm ci
+      - shell: powershell
+        run: npm run fetch:openvpn-win
+      - run: npm run fetch:vosk-model
+      - name: Build Windows installer
+        shell: powershell
+        env:
+          RUD1_SKIP_FETCH: "1"
+        run: npm run dist:win:ci
+      - name: Instalar, actualizar y desinstalar
+        shell: powershell
+        timeout-minutes: 15
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File scripts/prueba-instalador.ps1
