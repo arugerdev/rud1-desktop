@@ -16,9 +16,9 @@
        install - no elevation needed) into a temp dir and copy the
        portable runtime into resources/win32/openvpn/.
 
-    2. tap-windows-9.21.2.exe
-       Signed by "OpenVPN Technologies, Inc.". NSIS installer for the
-       TAP-Windows V9 kernel driver (DriverVer 9.21.2). We DO NOT
+    2. tap-windows-9.24.7-I601-Win10.exe
+       Signed by "OpenVPN Inc."; the driver inside is signed by Microsoft.
+       NSIS installer for the TAP-Windows V9 kernel driver. We DO NOT
        extract it here -- we bundle it AS IS to
        resources/win32/openvpn/driver/tap-windows-installer.exe and
        run it silently with elevation at app first-launch (the
@@ -50,12 +50,13 @@ $OPENVPN_VERSION = "2.6.12"
 $OPENVPN_SHA256  = "525759fe9e52a77a7d2cad99f5af1923d7d3027cab775ccfb7469ce0fd2b1758"
 $OPENVPN_URL     = "https://swupdate.openvpn.org/community/releases/OpenVPN-$OPENVPN_VERSION-I001-amd64.msi"
 
-# tap-windows is updated independently of OpenVPN. 9.21.2 is the latest
-# standalone build available on swupdate.openvpn.org and is the kernel
-# driver that OpenVPN 2.6 uses internally.
-$TAP_VERSION = "9.21.2"
-$TAP_SHA256  = "645bee92ba4e9f32ddfdd9f8519dc1b9f9ff0b0a8e87e342f08d39da77e499a9"
-$TAP_URL     = "https://swupdate.openvpn.org/community/releases/tap-windows-$TAP_VERSION.exe"
+# tap-windows is updated independently of OpenVPN. 9.24.7 is the latest build
+# published as a standalone .exe. Do not go back to 9.21.2: its driver is not
+# signed by Microsoft, so on a Windows that never had it even a silent install
+# stops at a "do you trust this publisher?" dialog.
+$TAP_VERSION = "9.24.7"
+$TAP_SHA256  = "1c44e77ab148ddfb174de8041100efc38c4f23500183faff88f9badac5782e3c"
+$TAP_URL     = "https://build.openvpn.net/downloads/releases/tap-windows-$TAP_VERSION-I601-Win10.exe"
 
 # Paths
 $ScriptDir   = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -131,7 +132,7 @@ try {
 
   Get-SignedFile -Url $TAP_URL -Destination $TapExe `
     -ExpectedSha256 $TAP_SHA256 `
-    -ExpectedSubjectPatterns @("OpenVPN Technologies, Inc\.", "OpenVPN Inc\.") `
+    -ExpectedSubjectPatterns @("OpenVPN Inc\.") `
     -Label "TAP-Windows V$TAP_VERSION installer"
 
   Write-Step "Extracting OpenVPN MSI via msiexec /a"
@@ -165,7 +166,14 @@ try {
   }
 
   Write-Step "Installing into $BundleDir"
-  if (Test-Path $BundleDir) { Remove-Item -Recurse -Force $BundleDir }
+  # Replace only what this script downloads. setup-tap.ps1 / teardown-tap.ps1
+  # (and the .gitkeep markers) live in git in this same folder: wiping the
+  # whole directory is why published installers came out without them.
+  if (Test-Path $BundleDir) {
+    Get-ChildItem -LiteralPath $BundleDir -Recurse -File -Force |
+      Where-Object { $_.Extension -ne ".ps1" -and $_.Name -ne ".gitkeep" } |
+      Remove-Item -Force
+  }
   New-Item -ItemType Directory -Force -Path $BundleDir | Out-Null
   New-Item -ItemType Directory -Force -Path $DriverDir | Out-Null
 
@@ -208,8 +216,8 @@ try {
             "  https://github.com/OpenVPN/openvpn`r`n" +
             "  https://github.com/OpenVPN/tap-windows6`r`n" +
             "  https://openvpn.net/community-downloads/`r`n`r`n" +
-            "Both files were downloaded from https://swupdate.openvpn.org and verified`r`n" +
-            "to be signed by OpenVPN Inc. / OpenVPN Technologies, Inc.`r`n`r`n" +
+            "Both files were downloaded from openvpn.org / openvpn.net and verified`r`n" +
+            "to be signed by OpenVPN Inc.`r`n`r`n" +
             "Original SHA256 hashes:`r`n" +
             "  openvpn-$OPENVPN_VERSION.msi  $OPENVPN_SHA256`r`n" +
             "  tap-windows-$TAP_VERSION.exe  $TAP_SHA256`r`n"

@@ -24,6 +24,9 @@ vi.mock("electron", () => ({
 
 import {
   createTapAdapterWithFallback,
+  installDriverAndRemoveDefaultAdapter,
+  isTapDriverListed,
+  newTapAdapters,
   tapAdapterNeedsEnable,
 } from "./openvpn-installer";
 
@@ -79,8 +82,8 @@ describe("createTapAdapterWithFallback", () => {
   });
 
   it("forces the installer and retries once when a false-positive probe let the create fail (eCatcher case)", async () => {
-    // The bug: eCatcher's "OpenVPN Technologies, Inc."-signed driver
-    // satisfied the store probe, so the bundled installer was skipped — but
+    // The bug: with eCatcher installed the store probe said the driver was
+    // already there, so the bundled installer was skipped — but
     // root\tap0901 isn't actually registered, so the first create fails.
     // The fallback must force the installer in and retry, then succeed.
     const createAdapter = vi
@@ -137,5 +140,106 @@ describe("createTapAdapterWithFallback", () => {
     ).rejects.toThrow("create failed again");
     expect(forceInstallDriver).toHaveBeenCalledTimes(1);
     expect(createAdapter).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("isTapDriverListed", () => {
+  const entry = (provider: string, signer: string) =>
+    [
+      "Nombre publicado:     oem55.inf",
+      "Nombre original:      oemvista.inf",
+      `Nombre del proveedor:      ${provider}`,
+      `Nombre del firmante:        ${signer}`,
+    ].join("\r\n");
+
+  it("recognises the driver whoever signed it", () => {
+    for (const signer of [
+      "OpenVPN Technologies, Inc.",
+      "Microsoft Windows Hardware Compatibility Publisher",
+    ]) {
+      expect(isTapDriverListed(entry("TAP-Windows Provider V9", signer))).toBe(true);
+    }
+  });
+
+  it("does not take another TAP driver with the same signer for ours", () => {
+    expect(
+      isTapDriverListed(entry("TAP-Win32 Provider V9", "OpenVPN Technologies, Inc.")),
+    ).toBe(false);
+    expect(isTapDriverListed("")).toBe(false);
+  });
+});
+
+describe("newTapAdapters", () => {
+  it("returns only what appeared since the first listing, ignoring case", () => {
+    expect(newTapAdapters(["{AAA}"], ["{aaa}", "{BBB}"])).toEqual(["{BBB}"]);
+    expect(newTapAdapters([], ["{BBB}"])).toEqual(["{BBB}"]);
+    expect(newTapAdapters(["{AAA}"], ["{AAA}"])).toEqual([]);
+  });
+});
+
+describe("installDriverAndRemoveDefaultAdapter", () => {
+  const OTHER_VPN = "{11111111-0000-0000-0000-000000000000}";
+  const DEFAULT = "{22222222-0000-0000-0000-000000000000}";
+
+  function makeOps() {
+    return {
+      listOtherTapAdapters: vi.fn<() => Promise<string[]>>(),
+      installDriver: vi.fn().mockResolvedValue(undefined),
+      deleteAdapter: vi.fn().mockResolvedValue(undefined),
+      sleep: vi.fn().mockResolvedValue(undefined),
+    };
+  }
+
+  it("deletes the installer's default adapter and keeps another VPN's", async () => {
+    const ops = makeOps();
+    ops.listOtherTapAdapters
+      .mockResolvedValueOnce([OTHER_VPN])
+      .mockResolvedValueOnce([OTHER_VPN, DEFAULT]);
+    await installDriverAndRemoveDefaultAdapter(ops);
+    expect(ops.deleteAdapter.mock.calls).toEqual([[DEFAULT]]);
+  });
+
+  it("waits for the default adapter when Windows lists it late", async () => {
+    const ops = makeOps();
+    ops.listOtherTapAdapters
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([DEFAULT]);
+    await installDriverAndRemoveDefaultAdapter(ops);
+    expect(ops.sleep).toHaveBeenCalledTimes(1);
+    expect(ops.deleteAdapter.mock.calls).toEqual([[DEFAULT]]);
+  });
+
+  it("deletes nothing when no new adapter shows up", async () => {
+    const ops = makeOps();
+    ops.listOtherTapAdapters.mockResolvedValue([OTHER_VPN]);
+    await installDriverAndRemoveDefaultAdapter(ops);
+    expect(ops.deleteAdapter).not.toHaveBeenCalled();
+  });
+
+  it("installs but deletes nothing when the first listing failed", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const ops = makeOps();
+    ops.listOtherTapAdapters
+      .mockRejectedValueOnce(new Error("WMI down"))
+      .mockResolvedValue([OTHER_VPN, DEFAULT]);
+    await installDriverAndRemoveDefaultAdapter(ops);
+    expect(ops.installDriver).toHaveBeenCalledTimes(1);
+    expect(ops.deleteAdapter).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
+  it("surfaces an installer failure but not a cleanup one", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => undefined);
+    const failing = makeOps();
+    failing.listOtherTapAdapters.mockResolvedValue([]);
+    failing.installDriver.mockRejectedValue(new Error("driver failed"));
+    await expect(installDriverAndRemoveDefaultAdapter(failing)).rejects.toThrow("driver failed");
+
+    const stuck = makeOps();
+    stuck.listOtherTapAdapters.mockResolvedValueOnce([]).mockResolvedValueOnce([DEFAULT]);
+    stuck.deleteAdapter.mockRejectedValue(new Error("in use"));
+    await expect(installDriverAndRemoveDefaultAdapter(stuck)).resolves.toBeUndefined();
+    warn.mockRestore();
   });
 });

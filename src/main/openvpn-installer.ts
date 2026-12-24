@@ -112,11 +112,18 @@ async function probeTapDriverWindows(): Promise<{
 }
 
 /**
+ * Whether a `pnputil /enum-drivers` listing includes the TAP-Windows V9
+ * driver. Matches the provider name, which comes from the .inf and is not
+ * translated. Not the signer: it changes between driver versions (OpenVPN
+ * Technologies, Microsoft), and eCatcher's own driver shares the old one.
+ */
+export function isTapDriverListed(pnputilOutput: string): boolean {
+  return /TAP-Windows Provider V9/i.test(pnputilOutput);
+}
+
+/**
  * Look up the TAP-Windows V9 driver in the Windows third-party driver
- * store via `pnputil /enum-drivers`. Match by published name suffix
- * (`tap0901.inf`) AND by signer subject ("OpenVPN Technologies, Inc."
- * or "OpenVPN Inc.") so a locale-translated pnputil header (Spanish:
- * "Nombre del proveedor") doesn't false-negative.
+ * store via `pnputil /enum-drivers` — see {@link isTapDriverListed}.
  *
  * Returns `installed: true` when the driver is registered in the store
  * even if no adapter instance exists right now — that's the failure
@@ -132,10 +139,7 @@ async function probeTapDriverInDriverStore(): Promise<{
       ["/enum-drivers"],
       { timeout: 15_000, windowsHide: true, maxBuffer: 8 * 1024 * 1024 },
     );
-    const installed =
-      /tap0901\.inf/i.test(stdout) ||
-      /OpenVPN\s+Technologies,?\s*Inc/i.test(stdout);
-    return { installed, error: null };
+    return { installed: isTapDriverListed(stdout), error: null };
   } catch (err) {
     return {
       installed: false,
@@ -340,7 +344,7 @@ export interface TapCreateFallbackOps {
    *  installer has already run this pass (a create failure is then real). */
   allowInstallerFallback: boolean;
   /** Force-run the bundled tap-windows-installer.exe /S (elevated) and
-   *  clear the stray adapter it creates. */
+   *  clear the default adapter it creates. */
   forceInstallDriver: () => Promise<void>;
   /** `tapctl create --hwid root\tap0901 --name rud1-tap` (no-op if the
    *  adapter already exists). Throws on failure. */
@@ -349,11 +353,9 @@ export interface TapCreateFallbackOps {
 
 /**
  * Create the rud1-tap adapter, recovering from a false-positive driver
- * probe. A coexisting OpenVPN client — notably Ewon eCatcher — signs its
- * own TAP driver as "OpenVPN Technologies, Inc.", which satisfies
- * probeTapDriverInDriverStore() even though the root\tap0901 ComponentId
- * `tapctl create` needs isn't registered (eCatcher may ship tap0801 / a
- * Talk2m NDIS5 INF). When that makes us skip our installer and the create
+ * probe: the driver is listed but the root\tap0901 ComponentId `tapctl
+ * create` needs isn't registered (seen next to Ewon eCatcher, which ships
+ * its own TAP driver). When that makes us skip our installer and the create
  * then fails, force the bundled installer in and retry the create once.
  */
 export async function createTapAdapterWithFallback(
@@ -368,6 +370,68 @@ export async function createTapAdapterWithFallback(
     await ops.forceInstallDriver();
     await ops.createAdapter(); // single retry; let this error be the final one
     return { forcedInstaller: true };
+  }
+}
+
+/** Injected operations for {@link installDriverAndRemoveDefaultAdapter}. */
+export interface DriverInstallOps {
+  /** InterfaceGuids of the TAP-Windows V9 adapters other than rud1-tap.
+   *  Throws when they can't be listed. */
+  listOtherTapAdapters: () => Promise<string[]>;
+  /** Run the bundled tap-windows installer. Throws on a real failure. */
+  installDriver: () => Promise<void>;
+  deleteAdapter: (guid: string) => Promise<void>;
+  sleep: (ms: number) => Promise<void>;
+}
+
+// Windows takes a moment to list the adapter the driver installer creates.
+const DEFAULT_ADAPTER_ATTEMPTS = 5;
+const DEFAULT_ADAPTER_RETRY_MS = 500;
+
+/** Adapters present in `after` that were not in `before`. */
+export function newTapAdapters(before: string[], after: string[]): string[] {
+  const known = new Set(before.map((g) => g.toLowerCase()));
+  return after.filter((g) => !known.has(g.toLowerCase()));
+}
+
+/**
+ * The tap-windows installer always creates a default adapter ("Ethernet N")
+ * that rud1 doesn't use. Install the driver and delete that one, and only
+ * that one: a TAP-Windows V9 adapter that was already there may belong to
+ * another VPN client on this computer (OpenVPN GUI, etc.).
+ *
+ * When the previous adapters can't be listed, nothing is deleted. Leaving the
+ * default adapter behind is cosmetic, so only installDriver failures throw.
+ */
+export async function installDriverAndRemoveDefaultAdapter(
+  ops: DriverInstallOps,
+): Promise<void> {
+  let before: string[] | null = null;
+  try {
+    before = await ops.listOtherTapAdapters();
+  } catch (err) {
+    console.warn(
+      "openvpn-installer: could not list TAP adapters; the default one will be left in place:",
+      err instanceof Error ? err.message : err,
+    );
+  }
+
+  await ops.installDriver();
+  if (before === null) return;
+
+  try {
+    for (let i = 0; i < DEFAULT_ADAPTER_ATTEMPTS; i++) {
+      if (i > 0) await ops.sleep(DEFAULT_ADAPTER_RETRY_MS);
+      const created = newTapAdapters(before, await ops.listOtherTapAdapters());
+      if (created.length === 0) continue;
+      for (const guid of created) await ops.deleteAdapter(guid);
+      return;
+    }
+  } catch (err) {
+    console.warn(
+      "openvpn-installer: cleanup of the default TAP adapter failed (non-fatal):",
+      err instanceof Error ? err.message : err,
+    );
   }
 }
 
@@ -392,13 +456,13 @@ export async function ensureTapDriverInstalled(): Promise<void> {
   //
   // OpenVPN 2.6.x dropped the bundled TAP driver from its MSI's
   // administrative install, so the .inf/.cat/.sys live exclusively inside
-  // the standalone tap-windows-9.21.2.exe NSIS installer (signed by
-  // OpenVPN Technologies, Inc.). When we DO need it, we run it silently
+  // the standalone tap-windows NSIS installer (version pinned in
+  // scripts/fetch-openvpn-win.ps1). When we DO need it, we run it silently
   // with `/S` and elevation.
   //
-  // forceInstallDriver runs that installer, forgiving its spurious non-zero
+  // runBundledInstaller runs that installer, forgiving its spurious non-zero
   // exit when the driver actually landed in the store.
-  const forceInstallDriver = async (): Promise<void> => {
+  const runBundledInstaller = async (): Promise<void> => {
     const tapInstaller = tapWindowsInstallerPath();
     if (!tapInstaller) {
       throw new Error(
@@ -424,30 +488,28 @@ export async function ensureTapDriverInstalled(): Promise<void> {
     }
   };
 
+  const forceInstallDriver = (): Promise<void> =>
+    installDriverAndRemoveDefaultAdapter({
+      listOtherTapAdapters,
+      installDriver: runBundledInstaller,
+      deleteAdapter: async (guid) => {
+        await execFileAsync(tapctl, ["delete", guid], { timeout: 30_000, windowsHide: true });
+      },
+      sleep: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+    });
+
   const driverProbe = await probeTapDriverInDriverStore();
   if (!driverProbe.installed) {
     await forceInstallDriver();
   }
-  // The NSIS installer auto-creates one default TAP adapter named
-  // something like "Ethernet N" (description "TAP-Windows Adapter V9").
-  // We don't want that — we want exactly one named "rud1-tap". Clean up
-  // any TAP adapters that aren't ours BEFORE creating the rud1-tap one.
-  // Safe to call even when we skipped the installer (no-op if there are
-  // no strays). Matches `^TAP-Windows Adapter V9`, so a coexisting eCatcher
-  // tap0801 ("TAP-Win32 Adapter V9") is left untouched.
-  await cleanupStrayTapAdapters();
 
   // Step 2: create rud1-tap. When the driver-store probe was a false
-  // positive (eCatcher's "OpenVPN Technologies, Inc." signature satisfied
-  // it but root\tap0901 isn't really registered), the create fails — force
+  // positive (root\tap0901 isn't really registered), the create fails — force
   // our bundled installer in and retry once. allowInstallerFallback is
   // true only when we SKIPPED the installer above, so we never loop.
   await createTapAdapterWithFallback({
     allowInstallerFallback: driverProbe.installed,
-    forceInstallDriver: async () => {
-      await forceInstallDriver();
-      await cleanupStrayTapAdapters();
-    },
+    forceInstallDriver,
     createAdapter: () => runTapctlCreateRud1(tapctl),
   });
 
@@ -525,45 +587,24 @@ async function runTapctlCreateRud1(tapctl: string): Promise<void> {
 }
 
 /**
- * Delete every TAP-Windows V9 adapter on the host EXCEPT the one named
- * "rud1-tap". This runs right after the tap-windows NSIS installer (which
- * unconditionally creates a default adapter, "Ethernet N") and on every
- * driver-install retry so leftovers from earlier rud1-desktop test
- * builds don't accumulate. Safe to call when no TAP adapters exist
- * (no-op). Requires admin — the rud1-desktop NSIS manifest is already
- * `requireAdministrator`.
+ * InterfaceGuids of every TAP-Windows V9 adapter except rud1-tap. Matches
+ * `^TAP-Windows Adapter V9`, so eCatcher's tap0801 ("TAP-Win32 Adapter V9")
+ * is not listed. An empty list means there are none; a failure throws.
  */
-async function cleanupStrayTapAdapters(): Promise<void> {
-  if (process.platform !== "win32") return;
-  // List adapters matching the TAP-Windows V9 description that aren't
-  // named rud1-tap, then delete each via `tapctl delete <name>`. The
-  // adapter NAME (alias) is what tapctl uses — not the InterfaceGuid.
-  const tapctl = tapctlPath();
-  if (!tapctl) return;
+async function listOtherTapAdapters(): Promise<string[]> {
   const psCmd = [
-    "$ErrorActionPreference = 'SilentlyContinue';",
-    "$strays = Get-NetAdapter -IncludeHidden | " +
+    "$ErrorActionPreference = 'Stop';",
+    "Get-NetAdapter -IncludeHidden -ErrorAction Stop | " +
       "Where-Object { $_.InterfaceDescription -match '^TAP-Windows Adapter V9' " +
-      "  -and $_.Name -ne 'rud1-tap' };",
-    "foreach ($a in $strays) {",
-    `  & '${tapctl.replace(/'/g, "''")}' delete $a.Name | Out-Null`,
-    "}",
-    "exit 0",
+      "  -and $_.Name -ne 'rud1-tap' } | " +
+      "ForEach-Object { $_.InterfaceGuid }",
   ].join(" ");
-  try {
-    await execFileAsync(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", psCmd],
-      { timeout: 30_000, windowsHide: true },
-    );
-  } catch (err) {
-    // Best-effort. A stray adapter is cosmetic, not blocking — log and
-    // continue so the rest of the install proceeds.
-    console.warn(
-      "openvpn-installer: cleanup of stray TAP adapters failed (non-fatal):",
-      err instanceof Error ? err.message : err,
-    );
-  }
+  const { stdout } = await execFileAsync(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-Command", psCmd],
+    { timeout: 10_000, windowsHide: true },
+  );
+  return stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l.length > 0);
 }
 
 /**
