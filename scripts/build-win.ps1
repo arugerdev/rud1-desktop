@@ -50,6 +50,28 @@ function Step($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function OK($m)   { Write-Host "OK  $m" -ForegroundColor Green }
 function Warn2($m){ Write-Host "!!  $m" -ForegroundColor Yellow }
 
+# The NSIS hooks (build/installer.nsh) run these two scripts, and a failure
+# there is non-fatal by design, so nobody notices if they are missing or do not
+# even parse. Published installers had both problems: check it here instead.
+# Windows PowerShell 5.1 (what NSIS launches) reads BOM-less files as ANSI, so
+# the parse check also catches a stray non-ASCII quote or dash.
+$TapScripts = @("setup-tap.ps1", "teardown-tap.ps1")
+function Assert-TapScripts([string]$dir, [string]$where) {
+  foreach ($name in $TapScripts) {
+    $file = Join-Path $dir $name
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) {
+      throw "$name is missing from ${where}: $file"
+    }
+    $tokens = $null
+    $parseErrors = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$parseErrors)
+    if ($parseErrors.Count -gt 0) {
+      throw "$name in $where does not parse (line $($parseErrors[0].Extent.StartLineNumber)): $($parseErrors[0].Message)"
+    }
+  }
+  OK "TAP scripts present and valid in $where"
+}
+
 if (-not $SkipFetch -and $env:RUD1_SKIP_FETCH -eq "1") {
   $SkipFetch = $true
 }
@@ -88,6 +110,8 @@ if ($SkipFetch) {
 # vienen del manual de marca y están en git, así que el build los coge tal
 # cual. Para refrescarlos cuando cambie el logo: resources/README.md.
 # ────────────────────────────────────────────────────────────────────────────
+
+Assert-TapScripts (Join-Path $RepoRoot "resources\win32\openvpn") "resources"
 
 # ── 2. tsc compile ──────────────────────────────────────────────────────────
 Step "Running tsc"
@@ -144,6 +168,10 @@ try {
 } catch {
   throw "electron-builder failed: $_"
 }
+# A native command that exits non-zero does not throw on its own.
+if ($LASTEXITCODE -ne 0) { throw "electron-builder failed with exit code $LASTEXITCODE" }
+
+Assert-TapScripts (Join-Path $OutDir "win-unpacked\resources\bin\openvpn") "the packaged app"
 
 # ── 5. Surface the result ──────────────────────────────────────────────────
 Write-Host ""

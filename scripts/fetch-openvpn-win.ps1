@@ -165,7 +165,14 @@ try {
   }
 
   Write-Step "Installing into $BundleDir"
-  if (Test-Path $BundleDir) { Remove-Item -Recurse -Force $BundleDir }
+  # Replace only what this script downloads. setup-tap.ps1 / teardown-tap.ps1
+  # (and the .gitkeep markers) live in git in this same folder: wiping the
+  # whole directory is why published installers came out without them.
+  if (Test-Path $BundleDir) {
+    Get-ChildItem -LiteralPath $BundleDir -Recurse -File -Force |
+      Where-Object { $_.Extension -ne ".ps1" -and $_.Name -ne ".gitkeep" } |
+      Remove-Item -Force
+  }
   New-Item -ItemType Directory -Force -Path $BundleDir | Out-Null
   New-Item -ItemType Directory -Force -Path $DriverDir | Out-Null
 
